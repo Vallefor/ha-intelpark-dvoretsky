@@ -409,7 +409,7 @@ class IntelparkApiClient:
         if not url:
             return None
         timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
-        headers = {"Cache-Control": "no-cache"}
+        headers = {"Cache-Control": "no-cache", "Pragma": "no-cache"}
         try:
             async with self._session.get(url, headers=headers, timeout=timeout) as resp:
                 if resp.status == 200:

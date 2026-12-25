@@ -8,7 +8,13 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import (
@@ -18,7 +24,19 @@ from .api import (
     IntelparkError,
     normalize_phone,
 )
-from .const import CONF_CODE, CONF_HASH, CONF_PHID, CONF_PHONE, DOMAIN
+from .const import (
+    CONF_CODE,
+    CONF_ENABLE_HLS,
+    CONF_HASH,
+    CONF_PHID,
+    CONF_PHONE,
+    CONF_SNAPSHOT_INTERVAL,
+    DEFAULT_ENABLE_HLS,
+    DEFAULT_SNAPSHOT_INTERVAL,
+    DOMAIN,
+    MAX_SNAPSHOT_INTERVAL,
+    MIN_SNAPSHOT_INTERVAL,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,6 +45,12 @@ class IntelparkConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Дворецкий (Интеллект-Парк)."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Return the options flow handler."""
+        return IntelparkOptionsFlow()
 
     def __init__(self) -> None:
         self._phone: str = ""
@@ -177,3 +201,42 @@ class IntelparkConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders={"phone": f"+{self._phone}"},
         )
+
+
+class IntelparkOptionsFlow(OptionsFlow):
+    """Handle options for Дворецкий (Интеллект-Парк)."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Manage camera stream and snapshot refresh options."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="",
+                data={
+                    CONF_ENABLE_HLS: bool(user_input[CONF_ENABLE_HLS]),
+                    CONF_SNAPSHOT_INTERVAL: float(user_input[CONF_SNAPSHOT_INTERVAL]),
+                },
+            )
+
+        current_enable_hls = bool(
+            self.config_entry.options.get(CONF_ENABLE_HLS, DEFAULT_ENABLE_HLS)
+        )
+        current_interval = float(
+            self.config_entry.options.get(
+                CONF_SNAPSHOT_INTERVAL, DEFAULT_SNAPSHOT_INTERVAL
+            )
+        )
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_ENABLE_HLS, default=current_enable_hls): bool,
+                vol.Required(
+                    CONF_SNAPSHOT_INTERVAL, default=current_interval
+                ): vol.All(
+                    vol.Coerce(float),
+                    vol.Range(min=MIN_SNAPSHOT_INTERVAL, max=MAX_SNAPSHOT_INTERVAL),
+                ),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)

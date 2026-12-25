@@ -33,5 +33,17 @@
       "already_configured": "This phone number is already configured.",
       "reauth_successful": "Re-authentication succeeded."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Camera settings",
+        "description": "When HLS is disabled, Home Assistant uses snapshots (refreshed every N seconds in live card view).",
+        "data": {
+          "enable_hls": "Enable HLS video stream",
+          "snapshot_interval": "Snapshot refresh interval (seconds)"
+        }
+      }
+    }
   }
 }
