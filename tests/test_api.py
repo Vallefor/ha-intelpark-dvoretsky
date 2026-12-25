@@ -67,6 +67,17 @@ class TestIntelparkApiHelpers(unittest.TestCase):
         hls = api.build_hls_url("https://video0.intelpark.ru/cam123", "tok_abc")
         self.assertEqual(hls, "https://video0.intelpark.ru/cam123/index.m3u8?token=tok_abc")
 
+        hls_no_token = api.build_hls_url("https://video0.intelpark.ru/cam123/")
+        self.assertEqual(hls_no_token, "https://video0.intelpark.ru/cam123/index.m3u8")
+
+        hls_preserves_query = api.build_hls_url(
+            "https://video0.intelpark.ru/cam123?token=inline_tok"
+        )
+        self.assertEqual(
+            hls_preserves_query,
+            "https://video0.intelpark.ru/cam123/index.m3u8?token=inline_tok",
+        )
+
         hls_existing = api.build_hls_url(
             "https://video1.intelpark.ru/cam123/index.m3u8", "tok_xyz"
         )
@@ -80,6 +91,22 @@ class TestIntelparkApiHelpers(unittest.TestCase):
         self.assertEqual(
             snap, "https://video0.intelpark.ru/cam123/preview.jpg?token=tok_abc"
         )
+
+        snap_no_token = api.build_snapshot_url(
+            "https://core.internal.intelpark.ru/snap/101.jpg", ""
+        )
+        self.assertEqual(
+            snap_no_token, "https://core.internal.intelpark.ru/snap/101.jpg"
+        )
+
+    def test_flags_and_url_helpers(self) -> None:
+        self.assertTrue(api.is_flag_enabled("1"))
+        self.assertTrue(api.is_flag_enabled("true"))
+        self.assertFalse(api.is_flag_enabled("0"))
+        self.assertFalse(api.is_flag_enabled(""))
+        self.assertTrue(api.is_http_url("https://video0.intelpark.ru/cam1"))
+        self.assertFalse(api.is_http_url("1"))
+        self.assertFalse(api.is_http_url(""))
 
     def test_parse_gates_payload(self) -> None:
         payload = [

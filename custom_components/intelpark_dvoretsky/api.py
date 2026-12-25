@@ -101,22 +101,47 @@ def _is_auth_denied_value(auth_val: Any) -> bool:
     return text in {"false", "0", "no", "denied", "error", "unauthorized", ""}
 
 
-def build_hls_url(stream_url: str, stream_token: str, filename: str = "index.m3u8") -> str:
-    """Build authenticated HLS stream URL (<stream>/index.m3u8?token=<token>)."""
+def is_http_url(value: str | None) -> bool:
+    """Return True if value looks like an HTTP(S) URL."""
+    raw = (value or "").strip()
+    if not raw:
+        return False
+    parts = urlsplit(raw)
+    return parts.scheme in {"http", "https"} and bool(parts.hostname)
+
+
+def is_flag_enabled(value: Any) -> bool:
+    """Interpret API flag strings ('1', 'true', True) as boolean."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in {"1", "true", "yes"}
+
+
+def build_hls_url(
+    stream_url: str,
+    stream_token: str = "",
+    filename: str = "index.m3u8",
+) -> str:
+    """Build HLS stream URL (<stream>/index.m3u8[?token=<token>])."""
     raw = (stream_url or "").strip()
-    token = (stream_token or "").strip()
-    if not raw or not token:
+    if not raw:
         return ""
     parts = urlsplit(raw)
-    if parts.scheme != "https" or not parts.hostname:
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
         return ""
-    if not _VIDEO_HOST_RE.match(parts.hostname):
+    if parts.scheme == "https" and not _VIDEO_HOST_RE.match(parts.hostname):
         _LOGGER.debug("Unexpected video host in stream URL: %s", parts.hostname)
     path = parts.path.rstrip("/")
-    if not path.endswith(".m3u8"):
+    lower_path = path.lower()
+    if not lower_path.endswith((".m3u8", ".mjpg", ".mjpeg", ".mp4", ".jpg", ".jpeg", ".png")):
         path = f"{path}/{filename.lstrip('/')}"
-    query_items = [(k, v) for k, v in parse_qsl(parts.query) if k != "token"]
-    query_items.append(("token", token))
+    query_items = list(parse_qsl(parts.query))
+    token = (stream_token or "").strip()
+    if token:
+        query_items = [(k, v) for k, v in query_items if k != "token"]
+        query_items.append(("token", token))
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query_items), ""))
 
 
@@ -384,8 +409,9 @@ class IntelparkApiClient:
         if not url:
             return None
         timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
+        headers = {"Cache-Control": "no-cache"}
         try:
-            async with self._session.get(url, timeout=timeout) as resp:
+            async with self._session.get(url, headers=headers, timeout=timeout) as resp:
                 if resp.status == 200:
                     return await resp.read()
                 _LOGGER.warning("Snapshot fetch returned HTTP %s for %s", resp.status, url)

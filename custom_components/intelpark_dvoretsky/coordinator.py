@@ -18,6 +18,8 @@ from .api import (
     IntelparkApiClient,
     IntelparkAuthError,
     IntelparkError,
+    is_flag_enabled,
+    is_http_url,
 )
 from .const import (
     CONF_HASH,
@@ -67,32 +69,62 @@ class IntelparkDataUpdateCoordinator(DataUpdateCoordinator[IntelparkData]):
     async def _async_update_data(self) -> IntelparkData:
         """Fetch gates and cameras from Intelpark API."""
         try:
-            gates_list, cameras_list = await asyncio.gather(
-                self.client.async_get_gates(self.phone, self.auth_hash, self.phid),
-                self.client.async_get_cameras(self.phone, self.auth_hash, self.phid),
+            gates_list = await self.client.async_get_gates(
+                self.phone, self.auth_hash, self.phid
             )
         except IntelparkAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except IntelparkError as err:
             raise UpdateFailed(str(err)) from err
 
+        cameras_list: list[CameraInfo] = []
+        try:
+            cameras_list = await self.client.async_get_cameras(
+                self.phone, self.auth_hash, self.phid
+            )
+        except IntelparkAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except IntelparkError as err:
+            _LOGGER.warning("Failed to fetch get_cameras (continuing with gate cameras): %s", err)
+
         gates = {gate.gid: gate for gate in gates_list}
         cameras = {cam.cam_id: cam for cam in cameras_list}
 
-        # Fallback: if a gate exposes a direct camera/snapshot not in get_cameras
+        # Track stream URLs already provided by get_cameras to avoid duplicates
+        known_streams = {
+            cam.stream.rstrip("/") for cam in cameras_list if cam.stream
+        }
+
+        # Add barrier cameras exposed directly on get_gates objects.
+        # Note: in Intelpark API, gate.liveCam is a flag ("1"/"0"), NOT a camera ID,
+        # gate.snapshotImage holds the JPEG snapshot URL, and gate.liveUrl is the
+        # base HLS stream URL (without /index.m3u8).
         for gate in gates_list:
-            if gate.live_cam and gate.live_cam in cameras:
+            live_enabled = (
+                is_flag_enabled(gate.live_cam)
+                if gate.live_cam != ""
+                else is_http_url(gate.live_url)
+            )
+            stream_url = gate.live_url.strip() if live_enabled and is_http_url(gate.live_url) else ""
+            snapshot_url = ""
+            if is_http_url(gate.snapshot_image):
+                snapshot_url = gate.snapshot_image.strip()
+            elif is_http_url(gate.snapshot):
+                snapshot_url = gate.snapshot.strip()
+
+            if not stream_url and not snapshot_url and not gate.snapshot_image:
                 continue
-            if not gate.live_url and not gate.snapshot:
+            if stream_url and stream_url.rstrip("/") in known_streams:
                 continue
-            synthetic_id = gate.live_cam or f"gate_{gate.gid}"
+
+            synthetic_id = f"gate_{gate.gid}"
             if synthetic_id not in cameras:
                 cameras[synthetic_id] = CameraInfo(
                     cam_id=synthetic_id,
                     cam_name=f"{gate.name} (камера)",
                     object_name=gate.object_name,
-                    snapshot=gate.snapshot,
-                    stream=gate.live_url,
+                    snapshot=snapshot_url,
+                    stream=stream_url,
                     stream_token="",
                     stream_token_valid_till=0,
                 )

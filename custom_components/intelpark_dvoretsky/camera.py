@@ -101,6 +101,8 @@ class IntelparkCamera(
         attrs: dict[str, Any] = {
             "cam_id": cam.cam_id,
             "object_name": cam.object_name,
+            "has_stream": bool(cam.stream),
+            "has_snapshot": bool(cam.snapshot),
         }
         if cam.stream_token_valid_till:
             attrs["stream_token_valid_till"] = cam.stream_token_valid_till
@@ -121,27 +123,24 @@ class IntelparkCamera(
                 return image
 
         # Fallback: check linked gate's inline snapshotImage if present
-        if self.coordinator.data:
-            for gate in self.coordinator.data.gates.values():
-                if gate.live_cam == self._cam_id or f"gate_{gate.gid}" == self._cam_id:
-                    if gate.snapshot_image:
-                        if gate.snapshot_image.startswith(("http://", "https://")):
-                            return await self.coordinator.client.async_fetch_bytes(
-                                gate.snapshot_image
-                            )
-                        try:
-                            raw_b64 = gate.snapshot_image.split(",", 1)[-1]
-                            return base64.b64decode(raw_b64)
-                        except (ValueError, TypeError):
-                            _LOGGER.debug("Invalid base64 snapshotImage on gate %s", gate.gid)
+        if self.coordinator.data and self._cam_id.startswith("gate_"):
+            gate_id = self._cam_id.removeprefix("gate_")
+            gate = self.coordinator.data.gates.get(gate_id)
+            if gate and gate.snapshot_image:
+                if gate.snapshot_image.startswith(("http://", "https://")):
+                    return await self.coordinator.client.async_fetch_bytes(
+                        gate.snapshot_image
+                    )
+                try:
+                    raw_b64 = gate.snapshot_image.split(",", 1)[-1]
+                    return base64.b64decode(raw_b64)
+                except (ValueError, TypeError):
+                    _LOGGER.debug("Invalid base64 snapshotImage on gate %s", gate.gid)
         return None
 
     async def stream_source(self) -> str | None:
-        """Return authenticated HLS URL (index.m3u8?token=...) for HA stream."""
+        """Return HLS URL (<stream>/index.m3u8[?token=...]) for HA stream."""
         cam = await self.coordinator.async_get_fresh_camera(self._cam_id)
         if cam is None or not cam.stream:
             return None
-        if cam.stream_token:
-            return build_hls_url(cam.stream, cam.stream_token)
-        # Fallback if stream URL already contains full authenticated URL
-        return cam.stream
+        return build_hls_url(cam.stream, cam.stream_token) or cam.stream
