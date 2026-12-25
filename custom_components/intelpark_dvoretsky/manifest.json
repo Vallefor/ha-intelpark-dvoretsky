@@ -1,0 +1,13 @@
+{
+  "domain": "intelpark_dvoretsky",
+  "name": "Дворецкий (Интеллект-Парк)",
+  "codeowners": ["@Vallefor"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/Vallefor/ha-intelpark-dvoretsky",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/Vallefor/ha-intelpark-dvoretsky/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

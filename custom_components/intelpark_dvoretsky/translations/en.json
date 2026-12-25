@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Dvoretsky (Intelpark)",
+        "description": "Enter the phone number registered in Dvoretsky. Leave the hash field empty to sign in with an SMS code.",
+        "data": {
+          "phone": "Phone number",
+          "hash": "Existing session hash (optional)"
+        }
+      },
+      "code": {
+        "title": "Enter confirmation code",
+        "description": "{message} ({phone})",
+        "data": {
+          "code": "Confirmation code"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Dvoretsky",
+        "description": "Your session for {phone} has expired. Submit to request a new confirmation code."
+      }
+    },
+    "error": {
+      "invalid_phone": "Enter a valid phone number (e.g. +79991234567).",
+      "invalid_auth": "Invalid phone or hash.",
+      "invalid_code": "Invalid confirmation code.",
+      "code_send_failed": "Could not request a confirmation code for this number.",
+      "cannot_connect": "Failed to connect to Intelpark servers.",
+      "unknown": "Unexpected error occurred."
+    },
+    "abort": {
+      "already_configured": "This phone number is already configured.",
+      "reauth_successful": "Re-authentication succeeded."
+    }
+  }
+}
