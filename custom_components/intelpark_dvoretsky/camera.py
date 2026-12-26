@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+from datetime import datetime, timezone
 import logging
 import time
 from typing import Any
+
+from aiohttp import web
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.core import HomeAssistant
@@ -29,7 +33,9 @@ from .coordinator import IntelparkDataUpdateCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 _BACKOFF_HTTP_STATUSES = {429, 500, 502, 503, 504}
-_MAX_BACKOFF_SECONDS = 60.0
+_MAX_BACKOFF_SECONDS = 30.0
+_MJPEG_BOUNDARY = "frameboundary"
+_MJPEG_KEEPALIVE_MAX_SECONDS = 15.0
 
 
 async def async_setup_entry(
@@ -80,8 +86,11 @@ class IntelparkCamera(
         self._enable_hls = enable_hls
         self._attr_frame_interval = snapshot_interval
         self._attr_unique_id = f"{entry_id}_camera_{cam_id}"
+        self._fetch_lock = asyncio.Lock()
         self._last_image: bytes | None = None
         self._last_image_at: float = 0.0
+        self._last_image_utc: str | None = None
+        self._last_status: int | None = None
         self._backoff_until: float = 0.0
         self._consecutive_errors: int = 0
 
@@ -140,6 +149,10 @@ class IntelparkCamera(
             "has_snapshot": bool(cam.snapshot),
             "frame_interval": self._attr_frame_interval,
         }
+        if self._last_status is not None:
+            attrs["last_snapshot_status"] = self._last_status
+        if self._last_image_utc is not None:
+            attrs["last_snapshot_updated"] = self._last_image_utc
         if cam.stream_token_valid_till:
             attrs["stream_token_valid_till"] = cam.stream_token_valid_till
         return attrs
@@ -147,79 +160,143 @@ class IntelparkCamera(
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
-        """Return JPEG snapshot from the camera with TTL cache and backoff."""
-        now = time.monotonic()
-
-        # Deduplicate concurrent/rapid requests across multiple open clients
+        """Return JPEG snapshot from the camera with single-flight cache and backoff."""
         cache_ttl = max(0.8, self._attr_frame_interval * 0.8)
-        if self._last_image is not None and (now - self._last_image_at) < cache_ttl:
+
+        async with self._fetch_lock:
+            now = time.monotonic()
+
+            # Deduplicate concurrent/rapid requests across multiple open clients
+            if self._last_image is not None and (now - self._last_image_at) < cache_ttl:
+                return self._last_image
+
+            # Respect backoff window after upstream 502/503/429 errors
+            if self._last_image is not None and now < self._backoff_until:
+                return self._last_image
+
+            cam = await self.coordinator.async_get_fresh_camera(self._cam_id)
+            if cam is None:
+                return self._last_image
+
+            image: bytes | None = None
+            status: int | None = None
+            snapshot_url = ""
+
+            if cam.snapshot:
+                snapshot_url = build_snapshot_url(cam.snapshot, cam.stream_token)
+                image, status = await self.coordinator.client.async_fetch_snapshot(
+                    snapshot_url
+                )
+
+            # Fallback: check linked gate's inline snapshotImage if present
+            if not image and self.coordinator.data and self._cam_id.startswith("gate_"):
+                gate_id = self._cam_id.removeprefix("gate_")
+                gate = self.coordinator.data.gates.get(gate_id)
+                if gate and gate.snapshot_image:
+                    if gate.snapshot_image.startswith(("http://", "https://")):
+                        if gate.snapshot_image != snapshot_url:
+                            snapshot_url = gate.snapshot_image
+                            (
+                                image,
+                                status,
+                            ) = await self.coordinator.client.async_fetch_snapshot(
+                                snapshot_url
+                            )
+                    else:
+                        try:
+                            raw_b64 = gate.snapshot_image.split(",", 1)[-1]
+                            image = base64.b64decode(raw_b64)
+                            status = 200
+                        except (ValueError, TypeError):
+                            _LOGGER.debug(
+                                "Invalid base64 snapshotImage on gate %s", gate.gid
+                            )
+
+            self._last_status = status
+
+            if image:
+                self._last_image = image
+                self._last_image_at = time.monotonic()
+                self._last_image_utc = datetime.now(timezone.utc).isoformat()
+                self._consecutive_errors = 0
+                self._backoff_until = 0.0
+                return image
+
+            # Apply gentle backoff on upstream overload/rate-limit or transport errors
+            if status in _BACKOFF_HTTP_STATUSES or status is None:
+                self._consecutive_errors += 1
+                base_delay = max(10.0, self._attr_frame_interval * 1.5)
+                delay = min(
+                    _MAX_BACKOFF_SECONDS,
+                    base_delay * (1.5 ** (self._consecutive_errors - 1)),
+                )
+                self._backoff_until = time.monotonic() + delay
+                _LOGGER.warning(
+                    "Snapshot fetch failed for %s (HTTP %s); backing off for %.0fs",
+                    self._cam_id,
+                    status if status is not None else "error",
+                    delay,
+                )
+            elif status is not None:
+                _LOGGER.warning(
+                    "Snapshot fetch returned HTTP %s for %s", status, self._cam_id
+                )
+
+            # Keep MJPEG stream alive on transient errors
             return self._last_image
 
-        # Respect backoff window after upstream 502/503/429 errors
-        if self._last_image is not None and now < self._backoff_until:
-            return self._last_image
+    async def handle_async_mjpeg_stream(
+        self, request: web.Request
+    ) -> web.StreamResponse | None:
+        """Serve proxy-friendly MJPEG stream with X-Accel-Buffering: no and keepalive."""
+        interval = self.frame_interval
+        if "interval" in request.query:
+            try:
+                interval = max(0.5, float(request.query["interval"]))
+            except (TypeError, ValueError):
+                pass
 
-        cam = await self.coordinator.async_get_fresh_camera(self._cam_id)
-        if cam is None:
-            return self._last_image
+        keepalive_interval = min(interval, _MJPEG_KEEPALIVE_MAX_SECONDS)
 
-        image: bytes | None = None
-        status: int | None = None
-        snapshot_url = ""
+        response = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": f"multipart/x-mixed-replace; boundary={_MJPEG_BOUNDARY}",
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+        await response.prepare(request)
 
-        if cam.snapshot:
-            snapshot_url = build_snapshot_url(cam.snapshot, cam.stream_token)
-            image, status = await self.coordinator.client.async_fetch_snapshot(
-                snapshot_url
-            )
+        last_sent_bytes: bytes | None = None
+        last_sent_at = 0.0
 
-        # Fallback: check linked gate's inline snapshotImage if present
-        if not image and self.coordinator.data and self._cam_id.startswith("gate_"):
-            gate_id = self._cam_id.removeprefix("gate_")
-            gate = self.coordinator.data.gates.get(gate_id)
-            if gate and gate.snapshot_image:
-                if gate.snapshot_image.startswith(("http://", "https://")):
-                    if gate.snapshot_image != snapshot_url:
-                        snapshot_url = gate.snapshot_image
-                        image, status = await self.coordinator.client.async_fetch_snapshot(
-                            snapshot_url
-                        )
-                else:
-                    try:
-                        raw_b64 = gate.snapshot_image.split(",", 1)[-1]
-                        image = base64.b64decode(raw_b64)
-                    except (ValueError, TypeError):
-                        _LOGGER.debug("Invalid base64 snapshotImage on gate %s", gate.gid)
+        try:
+            while request.transport is not None and not request.transport.is_closing():
+                img_bytes = await self.async_camera_image()
+                now = time.monotonic()
 
-        if image:
-            self._last_image = image
-            self._last_image_at = time.monotonic()
-            self._consecutive_errors = 0
-            self._backoff_until = 0.0
-            return image
+                if img_bytes and (
+                    img_bytes != last_sent_bytes
+                    or (now - last_sent_at) >= keepalive_interval
+                ):
+                    chunk = (
+                        f"--{_MJPEG_BOUNDARY}\r\n"
+                        f"Content-Type: {self.content_type}\r\n"
+                        f"Content-Length: {len(img_bytes)}\r\n\r\n"
+                    ).encode("utf-8") + img_bytes + b"\r\n"
+                    await response.write(chunk)
+                    last_sent_bytes = img_bytes
+                    last_sent_at = now
 
-        # Apply backoff on upstream overload/rate-limit or transport errors
-        if status in _BACKOFF_HTTP_STATUSES or status is None:
-            self._consecutive_errors += 1
-            base_delay = max(15.0, self._attr_frame_interval * 2.0)
-            delay = min(
-                _MAX_BACKOFF_SECONDS,
-                base_delay * (2 ** (self._consecutive_errors - 1)),
-            )
-            self._backoff_until = time.monotonic() + delay
-            _LOGGER.warning(
-                "Snapshot fetch failed for %s (HTTP %s); backing off for %.0fs",
-                self._cam_id,
-                status if status is not None else "error",
-                delay,
-            )
-        elif status is not None:
-            _LOGGER.warning(
-                "Snapshot fetch returned HTTP %s for %s", status, self._cam_id
-            )
+                await asyncio.sleep(keepalive_interval)
+        except (asyncio.CancelledError, ConnectionResetError):
+            _LOGGER.debug("MJPEG stream closed for %s", self._cam_id)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("MJPEG stream ended for %s: %s", self._cam_id, err)
 
-        # Keep MJPEG stream alive on transient errors
-        return self._last_image
+        return response
 
     async def stream_source(self) -> str | None:
         """Return HLS URL (<stream>/index.m3u8[?token=...]) when HLS is enabled."""
