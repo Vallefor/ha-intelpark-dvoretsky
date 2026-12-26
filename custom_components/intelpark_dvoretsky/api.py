@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import logging
 import re
@@ -270,6 +271,7 @@ class IntelparkApiClient:
     ) -> None:
         self._session = session
         self._base_url = base_url.rstrip("/") + "/"
+        self._snapshot_semaphore = asyncio.Semaphore(1)
 
     async def _request_json(
         self,
@@ -404,18 +406,30 @@ class IntelparkApiClient:
         data = await self._request_json("v1/old_person_v2/get_cameras", params)
         return parse_cameras_payload(data)
 
-    async def async_fetch_bytes(self, url: str) -> bytes | None:
-        """Download binary image bytes (e.g., JPEG camera snapshot)."""
+    async def async_fetch_snapshot(self, url: str) -> tuple[bytes | None, int | None]:
+        """Download binary JPEG snapshot serialized via semaphore.
+
+        Returns (image_bytes, http_status). http_status is None on transport error.
+        """
         if not url:
-            return None
+            return None, None
         timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
         headers = {"Cache-Control": "no-cache", "Pragma": "no-cache"}
-        try:
-            async with self._session.get(url, headers=headers, timeout=timeout) as resp:
-                if resp.status == 200:
-                    return await resp.read()
-                _LOGGER.warning("Snapshot fetch returned HTTP %s for %s", resp.status, url)
-                return None
-        except (aiohttp.ClientError, TimeoutError) as err:
-            _LOGGER.warning("Failed to fetch snapshot: %s", err)
-            return None
+        async with self._snapshot_semaphore:
+            try:
+                async with self._session.get(
+                    url, headers=headers, timeout=timeout
+                ) as resp:
+                    if resp.status == 200:
+                        return await resp.read(), 200
+                    return None, resp.status
+            except (aiohttp.ClientError, TimeoutError) as err:
+                _LOGGER.warning("Failed to fetch snapshot: %s", err)
+                return None, None
+
+    async def async_fetch_bytes(self, url: str) -> bytes | None:
+        """Download binary image bytes (e.g., JPEG camera snapshot)."""
+        data, status = await self.async_fetch_snapshot(url)
+        if data is None and status is not None:
+            _LOGGER.warning("Snapshot fetch returned HTTP %s for %s", status, url)
+        return data
