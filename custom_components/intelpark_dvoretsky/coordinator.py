@@ -29,6 +29,7 @@ from .const import (
     DOMAIN,
     STREAM_TOKEN_REFRESH_MARGIN_SECONDS,
 )
+from .stream_server import IntelparkStreamServer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,8 +52,10 @@ class IntelparkDataUpdateCoordinator(DataUpdateCoordinator[IntelparkData]):
         hass: HomeAssistant,
         client: IntelparkApiClient,
         entry: ConfigEntry,
+        stream_server: IntelparkStreamServer | None = None,
     ) -> None:
         self.client = client
+        self.stream_server = stream_server
         self.phone: str = entry.data[CONF_PHONE]
         self.auth_hash: str = entry.data[CONF_HASH]
         self.phid: str = entry.data.get(CONF_PHID, "")

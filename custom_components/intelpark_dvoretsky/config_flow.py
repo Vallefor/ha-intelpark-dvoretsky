@@ -27,11 +27,13 @@ from .api import (
 from .const import (
     CONF_CODE,
     CONF_ENABLE_HLS,
+    CONF_ENABLE_SYNTHETIC_STREAM,
     CONF_HASH,
     CONF_PHID,
     CONF_PHONE,
     CONF_SNAPSHOT_INTERVAL,
     DEFAULT_ENABLE_HLS,
+    DEFAULT_ENABLE_SYNTHETIC_STREAM,
     DEFAULT_SNAPSHOT_INTERVAL,
     DOMAIN,
     MAX_SNAPSHOT_INTERVAL,
@@ -214,11 +216,19 @@ class IntelparkOptionsFlow(OptionsFlow):
             return self.async_create_entry(
                 title="",
                 data={
+                    CONF_ENABLE_SYNTHETIC_STREAM: bool(
+                        user_input[CONF_ENABLE_SYNTHETIC_STREAM]
+                    ),
                     CONF_ENABLE_HLS: bool(user_input[CONF_ENABLE_HLS]),
                     CONF_SNAPSHOT_INTERVAL: float(user_input[CONF_SNAPSHOT_INTERVAL]),
                 },
             )
 
+        current_synthetic = bool(
+            self.config_entry.options.get(
+                CONF_ENABLE_SYNTHETIC_STREAM, DEFAULT_ENABLE_SYNTHETIC_STREAM
+            )
+        )
         current_enable_hls = bool(
             self.config_entry.options.get(CONF_ENABLE_HLS, DEFAULT_ENABLE_HLS)
         )
@@ -230,6 +240,9 @@ class IntelparkOptionsFlow(OptionsFlow):
 
         schema = vol.Schema(
             {
+                vol.Required(
+                    CONF_ENABLE_SYNTHETIC_STREAM, default=current_synthetic
+                ): bool,
                 vol.Required(CONF_ENABLE_HLS, default=current_enable_hls): bool,
                 vol.Required(
                     CONF_SNAPSHOT_INTERVAL, default=current_interval

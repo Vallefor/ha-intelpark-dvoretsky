@@ -38,9 +38,10 @@
     "step": {
       "init": {
         "title": "Camera settings",
-        "description": "When HLS is disabled, Home Assistant uses snapshots (refreshed every N seconds in live card view).",
+        "description": "Synthetic H.264 stream (ffmpeg) runs on demand for snapshot-only cameras so standard HA cards, Firefox, and Chromecast work out of the box.",
         "data": {
-          "enable_hls": "Enable HLS video stream",
+          "enable_synthetic_stream": "Generate H.264 stream from snapshots (ffmpeg)",
+          "enable_hls": "Use native Intelpark HLS stream (if available)",
           "snapshot_interval": "Snapshot refresh interval (seconds)"
         }
       }

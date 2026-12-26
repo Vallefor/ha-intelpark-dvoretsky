@@ -21,8 +21,10 @@ from . import IntelparkConfigEntry
 from .api import CameraInfo, build_hls_url, build_snapshot_url
 from .const import (
     CONF_ENABLE_HLS,
+    CONF_ENABLE_SYNTHETIC_STREAM,
     CONF_SNAPSHOT_INTERVAL,
     DEFAULT_ENABLE_HLS,
+    DEFAULT_ENABLE_SYNTHETIC_STREAM,
     DEFAULT_SNAPSHOT_INTERVAL,
     DOMAIN,
     MAX_SNAPSHOT_INTERVAL,
@@ -46,6 +48,9 @@ async def async_setup_entry(
     """Set up Intelpark camera entities from a config entry."""
     coordinator = entry.runtime_data
     enable_hls = bool(entry.options.get(CONF_ENABLE_HLS, DEFAULT_ENABLE_HLS))
+    enable_synthetic = bool(
+        entry.options.get(CONF_ENABLE_SYNTHETIC_STREAM, DEFAULT_ENABLE_SYNTHETIC_STREAM)
+    )
     raw_interval = float(
         entry.options.get(CONF_SNAPSHOT_INTERVAL, DEFAULT_SNAPSHOT_INTERVAL)
     )
@@ -58,6 +63,7 @@ async def async_setup_entry(
             entry.entry_id,
             cam_id,
             enable_hls=enable_hls,
+            enable_synthetic_stream=enable_synthetic,
             snapshot_interval=snapshot_interval,
         )
         for cam_id in coordinator.data.cameras
@@ -68,7 +74,7 @@ async def async_setup_entry(
 class IntelparkCamera(
     CoordinatorEntity[IntelparkDataUpdateCoordinator], Camera
 ):
-    """Camera entity providing JPEG snapshots (MJPEG polling) and optional HLS."""
+    """Camera entity providing JPEG snapshots, native HLS, and on-demand H.264 stream."""
 
     def __init__(
         self,
@@ -77,6 +83,7 @@ class IntelparkCamera(
         cam_id: str,
         *,
         enable_hls: bool = DEFAULT_ENABLE_HLS,
+        enable_synthetic_stream: bool = DEFAULT_ENABLE_SYNTHETIC_STREAM,
         snapshot_interval: float = DEFAULT_SNAPSHOT_INTERVAL,
     ) -> None:
         CoordinatorEntity.__init__(self, coordinator)
@@ -84,6 +91,7 @@ class IntelparkCamera(
         self._cam_id = cam_id
         self._entry_id = entry_id
         self._enable_hls = enable_hls
+        self._enable_synthetic_stream = enable_synthetic_stream
         self._attr_frame_interval = snapshot_interval
         self._attr_unique_id = f"{entry_id}_camera_{cam_id}"
         self._fetch_lock = asyncio.Lock()
@@ -94,11 +102,34 @@ class IntelparkCamera(
         self._backoff_until: float = 0.0
         self._consecutive_errors: int = 0
 
+        if self._enable_synthetic_stream and self.coordinator.stream_server:
+            self.coordinator.stream_server.register_camera(
+                self._cam_id, self.async_camera_image
+            )
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Unregister camera from local stream server on removal."""
+        if self.coordinator.stream_server:
+            self.coordinator.stream_server.unregister_camera(self._cam_id)
+        await super().async_will_remove_from_hass()
+
     @property
     def _camera(self) -> CameraInfo | None:
         if not self.coordinator.data:
             return None
         return self.coordinator.data.cameras.get(self._cam_id)
+
+    @property
+    def _has_synthetic_stream(self) -> bool:
+        cam = self._camera
+        server = self.coordinator.stream_server
+        return bool(
+            self._enable_synthetic_stream
+            and server
+            and server.available
+            and cam is not None
+            and (cam.snapshot or self._cam_id.startswith("gate_"))
+        )
 
     @property
     def available(self) -> bool:
@@ -114,7 +145,7 @@ class IntelparkCamera(
     @property
     def supported_features(self) -> CameraEntityFeature:
         cam = self._camera
-        if self._enable_hls and cam and cam.stream:
+        if (self._enable_hls and cam and cam.stream) or self._has_synthetic_stream:
             return CameraEntityFeature.STREAM
         return CameraEntityFeature(0)
 
@@ -146,6 +177,7 @@ class IntelparkCamera(
             "object_name": cam.object_name,
             "has_stream": bool(cam.stream),
             "hls_enabled": self._enable_hls,
+            "synthetic_stream_enabled": self._has_synthetic_stream,
             "has_snapshot": bool(cam.snapshot),
             "frame_interval": self._attr_frame_interval,
         }
@@ -299,10 +331,15 @@ class IntelparkCamera(
         return response
 
     async def stream_source(self) -> str | None:
-        """Return HLS URL (<stream>/index.m3u8[?token=...]) when HLS is enabled."""
-        if not self._enable_hls:
-            return None
+        """Return native HLS URL or local on-demand H.264 MPEG-TS stream URL."""
         cam = await self.coordinator.async_get_fresh_camera(self._cam_id)
-        if cam is None or not cam.stream:
+        if cam is None:
             return None
-        return build_hls_url(cam.stream, cam.stream_token) or cam.stream
+
+        if self._enable_hls and cam.stream:
+            return build_hls_url(cam.stream, cam.stream_token) or cam.stream
+
+        if self._has_synthetic_stream and self.coordinator.stream_server:
+            return self.coordinator.stream_server.get_stream_url(self._cam_id)
+
+        return None
